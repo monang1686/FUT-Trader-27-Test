@@ -12,11 +12,27 @@ jobs:
   publish:
     if: github.repository == 'monang1686/FUT-Trader-27-Test' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/smart_market_filter.py
-      - run: python3 scripts/build_market_catalog.py --pages 100 --output /tmp/market-catalog.json
+      - name: Collect PS5 quotes with retry diagnostics
+        run: |
+          set -o pipefail
+          python3 scripts/build_market_catalog.py --pages 100 --output /tmp/market-catalog.json | tee /tmp/collector.log
+      - name: Collection diagnostics
+        if: always()
+        run: |
+          echo '### PS5 collector' >> "$GITHUB_STEP_SUMMARY"
+          echo "Scheduled or manual: ${{ github.event_name }}" >> "$GITHUB_STEP_SUMMARY"
+          if test -f /tmp/collector.log; then
+            grep -E '^(RETRY|SOURCE_TIMESTAMP|SUMMARY)' /tmp/collector.log >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          if test -f /tmp/market-catalog.json; then
+            echo 'Candidate catalog built; publication validation follows.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No new candidate catalog built. Inspect collection logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Validate and publish only catalog
         run: |
           git config user.name "github-actions[bot]"
