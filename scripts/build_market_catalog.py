@@ -7,23 +7,36 @@ from full_catalog_tradeability_probe import fetch, PRICE, decode
 from smart_market_filter import classify
 from squad_catalog import enrich
 
+def retry(fn, label):
+    for attempt in range(3):
+        try:
+            return fn()
+        except (OSError, ValueError, KeyError) as exc:
+            print("RETRY", label, attempt+1, type(exc).__name__, flush=True)
+            if attempt==2: raise
+            time.sleep(3*(attempt+1))
+
+def read_prices():
+    with urlopen(PRICE,timeout=25) as response:
+        stamp=parsedate_to_datetime(response.headers["Last-Modified"])
+        raw=response.read(4000001)
+        if len(raw)>4000000: raise ValueError("Price response too large")
+        prices=decode(json.loads(raw))
+    return stamp,prices
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--pages",type=int,default=40)
     p.add_argument("--output",default="market-catalog.json")
     a=p.parse_args()
     if not 1<=a.pages<=100: raise ValueError("Page limit")
-    with urlopen(PRICE,timeout=25) as response:
-        stamp=parsedate_to_datetime(response.headers["Last-Modified"])
-        raw=response.read(4000001)
-        if len(raw)>4000000: raise ValueError("Price response too large")
-        prices=decode(json.loads(raw))
+    stamp,prices=retry(read_prices,"PS5 prices")
     now=datetime.now(timezone.utc)
     if not -300 <= (now-stamp).total_seconds() <= 5400:
         raise ValueError("Stale or future quote snapshot")
     rows={}
     for page in range(1,a.pages+1):
-        obj=fetch({"page":page})
+        obj=retry(lambda: fetch({"page":page}),f"metadata page {page}")
         fresh=0
         for row in obj["data"]:
             i=row.get("eaId")
@@ -40,5 +53,6 @@ def main():
     if not rows: raise ValueError("Empty catalog")
     data={"source":"FUT.GG PS5 – unverified","quoteTimestamp":stamp.isoformat(),"retrieved":now.isoformat(),"complete":False,"cards":list(rows.values())}
     Path(a.output).write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
+    print("SOURCE_TIMESTAMP",stamp.isoformat(),"AGE_SECONDS",round((now-stamp).total_seconds()))
     print("SUMMARY",len(rows),"candidates",sum(x["state"]=="candidate" for x in rows.values()))
 if __name__=="__main__": main()
